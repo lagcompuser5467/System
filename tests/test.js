@@ -1,0 +1,30 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { initDb } = require('../src/db');
+const { ObjectValidator } = require('../src/validator');
+const { Processor } = require('../src/processor');
+const file = path.join(__dirname, '..', 'data', 'test.db');
+for (const suffix of ['', '-wal', '-shm']) try { fs.unlinkSync(file + suffix); } catch {}
+const db = initDb(file);
+const insert = db.prepare('INSERT INTO object_metadata(source_id,object_name,data_type,business_rule,is_trend) VALUES(?,?,?,?,?)');
+insert.run(1,'num','number',null,0); insert.run(1,'bounded','number','{"min":500}',1);
+insert.run(1,'bool','boolean',null,0);
+const v = new ObjectValidator(db);
+assert.equal(v.validate(1,'num',12).valid,true);
+assert.equal(v.validate(1,'num','abc').reason,'type_mismatch');
+assert.equal(v.validate(1,'bool','false').value,false);
+assert.equal(v.validate(1,'bounded',100).reason,'business_rule');
+assert.equal(v.validate(1,'missing',1).reason,'unknown_object');
+const p = new Processor(db,v);
+const result = p.handleCycle({1:{num:42,bounded:700,bool:true}});
+assert.equal(result.saved,3);
+assert.equal(db.prepare('SELECT COUNT(*) c FROM archive').get().c,3);
+assert.equal(db.prepare('SELECT COUNT(*) c FROM object_latest').get().c,3);
+p.handleCycle({1:{num:'abc'}});
+assert.equal(db.prepare('SELECT COUNT(*) c FROM invalid_log').get().c,1);
+assert.equal(db.prepare("SELECT value_text FROM archive WHERE object_name='num' ORDER BY id DESC LIMIT 1").get().value_text,'42');
+assert.equal(db.pragma('journal_mode',{simple:true}),'wal');
+db.close();
+for (const suffix of ['', '-wal', '-shm']) try { fs.unlinkSync(file + suffix); } catch {}
+console.log('Все тесты пройдены');
